@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>OriginsZone - Velocímetro</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: transparent; /* importante: se dibuja encima del juego */
+    font-family: "Bahnschrift", "Segoe UI", system-ui, sans-serif;
+  }
+  #speedo {
+    position: fixed; right: 2.5vw; bottom: 3vh;
+    width: 48vh; max-width: 46vw;
+    transition: opacity .25s ease;
+  }
+  #speedo.hidden { opacity: 0; }
+  svg { display: block; width: 100%; height: auto; overflow: visible;
+        filter: drop-shadow(0 2px 6px rgba(0, 0, 0, .75)); }
+
+  .band  { fill: none; stroke: rgba(255, 255, 255, .3); stroke-width: 12; }
+  .red   { fill: none; stroke: #e8405c; stroke-width: 12; }
+  .tick  { stroke: #fff; }
+  .num   { fill: #fff; font-size: 15px; text-anchor: middle; dominant-baseline: central; }
+
+  #needle { transition: transform .25s linear; transform-origin: 140px 140px; }
+
+  .gear-ring { fill: rgba(0, 0, 0, .3); stroke: #27e0f2; stroke-width: 3; }
+  .gear-arc  { fill: none; stroke: rgba(255, 255, 255, .55); stroke-width: 2; }
+  #gear { fill: #27e0f2; font-size: 30px; font-weight: 700; font-style: italic;
+          text-anchor: middle; dominant-baseline: central; }
+
+  .unit   { fill: #fff; font-size: 15px; font-style: italic; text-anchor: end; letter-spacing: .04em; }
+  .digits { fill: #fff; font-size: 92px; font-style: italic; font-weight: 500;
+            text-anchor: end; font-variant-numeric: tabular-nums; letter-spacing: -2px; }
+  .ghost  { fill: rgba(255, 255, 255, .22); }
+
+  @media (prefers-reduced-motion: reduce) {
+    #needle, #speedo { transition: none; }
+  }
+</style>
+</head>
+<body>
+  <div id="speedo" class="hidden">
+    <svg viewBox="0 0 380 300" xmlns="http://www.w3.org/2000/svg">
+      <g id="scale"></g>
+      <g id="needle">
+        <line x1="140" y1="140" x2="140" y2="44" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+      </g>
+      <circle class="gear-ring" cx="140" cy="140" r="26"/>
+      <path class="gear-arc" id="gearArc"/>
+      <text id="gear" x="140" y="141">N</text>
+      <text class="unit" x="372" y="190">KM/H</text>
+      <text class="digits" x="372" y="272"><tspan class="ghost" id="ghost">00</tspan><tspan id="real">0</tspan></text>
+    </svg>
+  </div>
+
+<script>
+  var NS = 'http://www.w3.org/2000/svg';
+  var CX = 140, CY = 140, START = -135, SWEEP = 230;   // grados, en sentido horario desde las 12
+  var root = document.getElementById('speedo');
+  var needle = document.getElementById('needle');
+
+  function pt(r, a) { var d = a * Math.PI / 180; return [CX + r * Math.sin(d), CY - r * Math.cos(d)]; }
+  function arc(r, a1, a2) {
+    var p = pt(r, a1), q = pt(r, a2);
+    return 'M' + p[0].toFixed(2) + ' ' + p[1].toFixed(2) + ' A' + r + ' ' + r + ' 0 ' +
+           ((a2 - a1) > 180 ? 1 : 0) + ' 1 ' + q[0].toFixed(2) + ' ' + q[1].toFixed(2);
+  }
+  function ang(u) { return START + u / 8 * SWEEP; }      // u = revoluciones en miles (0 a 8)
+  function el(name, attrs, parent) {
+    var e = document.createElementNS(NS, name);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    parent.appendChild(e); return e;
+  }
+
+  // Dibuja la escala una sola vez
+  (function build() {
+    var g = document.getElementById('scale');
+    el('path', { 'class': 'band', d: arc(112, ang(0), ang(8)) }, g);
+    el('path', { 'class': 'red',  d: arc(112, ang(6.8), ang(8)) }, g);
+    for (var u = 0; u <= 8.001; u += 0.5) {
+      var major = Math.abs(u - Math.round(u)) < 0.01;
+      var a = ang(u), p = pt(118, a), q = pt(major ? 104 : 111, a);
+      el('line', { 'class': 'tick', x1: p[0], y1: p[1], x2: q[0], y2: q[1],
+                   'stroke-width': major ? 2.5 : 1.5 }, g);
+      if (major) {
+        var t = pt(88, a);
+        var n = el('text', { 'class': 'num', x: t[0], y: t[1] }, g);
+        n.textContent = Math.round(u);
+      }
+    }
+    document.getElementById('gearArc').setAttribute('d', arc(35, 30, 150));
+  })();
+
+  // SA-MP no entrega RPM ni marcha, así que se estiman a partir de la velocidad
+  var EDGES = [0, 35, 70, 110, 150, 220];
+  function estimate(v) {
+    if (v < 1) return { g: 'N', rpm: 0.9 };
+    var g = 1;
+    while (g < 5 && v >= EDGES[g]) g++;
+    var frac = Math.min(1, (v - EDGES[g - 1]) / (EDGES[g] - EDGES[g - 1]));
+    var rpm = g === 1 ? 1.0 + frac * 5.8 : 3.2 + frac * 3.8;
+    if (v > EDGES[5]) rpm = 7.4;
+    return { g: String(g), rpm: rpm };
+  }
+
+  function setSpeed(v) {
+    v = Math.min(999, Math.max(0, Math.round(Number(v) || 0)));
+    var s = String(v);
+    while (s.length < 3) s = '0' + s;
+    var first = 0;
+    while (first < 2 && s.charAt(first) === '0') first++;   // siempre queda al menos 1 dígito real
+    document.getElementById('ghost').textContent = s.slice(0, first);
+    document.getElementById('real').textContent = s.slice(first);
+
+    var e = estimate(v);
+    document.getElementById('gear').textContent = e.g;
+    needle.style.transform = 'rotate(' + ang(Math.min(e.rpm, 8)) + 'deg)';
+    root.classList.remove('hidden');
+  }
+
+  needle.style.transform = 'rotate(' + ang(0.9) + 'deg)';
+
+  if (typeof cef !== 'undefined') {
+    // Dentro del juego: el servidor manda estos eventos
+    cef.on('speedo:update', setSpeed);
+    cef.on('speedo:hide', function () { root.classList.add('hidden'); });
+  } else {
+    // En un navegador normal: demostración animada para ver el diseño
+    var t0 = 0;
+    setInterval(function () { t0 += 0.04; setSpeed(105 + 100 * Math.sin(t0)); }, 50);
+  }
+</script>
+</body>
+</html>
